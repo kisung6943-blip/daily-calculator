@@ -1207,7 +1207,7 @@ export const PlatformTableView: React.FC<PlatformTableViewProps> = ({
                             <div>{formatKRW(ord.totalPrice)}</div>
                             {ord.quantity > 1 && (
                               <div className="text-[10px] text-slate-400 font-normal">
-                                (단가 {formatKRW(ord.unitPrice)})
+                                (단가 {formatKRW(platform === 'ohouse' ? Math.round(ord.totalPrice / ord.quantity) : ord.unitPrice)})
                               </div>
                             )}
                           </div>
