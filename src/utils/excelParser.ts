@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { CostItem, OrderItem, PlatformType, SettlementSettings } from '../types';
-import { recalculateOrder } from './calculator';
+import { recalculateOrder, type SettlementOrder } from './calculator';
 
 /**
  * Platform Header Keywords for Auto-Detection
@@ -140,6 +140,7 @@ export async function parseExcelOrders(
     '옵션+판매', '옵션+판매가', '옵션판매가', '옵션가', '개별단가', '단가', '개당', '개별판매가', '1개당가격', '판매가(단가)', '상품단가', '옵션단가'
   ]);
 
+  const verifiedShippingIdx = rawHeaders.findIndex((h) => h === '검증원본배송비');
   const shippingIdx = getColIdx(
     ['택배비', '총배송비', '배송비결제', '고객배송비', '배송비2', '배송비금액', '배송비', '배송비부담'],
     ['구분', '유형', '조건', '방식', '종류']
@@ -261,12 +262,19 @@ export async function parseExcelOrders(
     }
 
     // Fees & Settlement if available in raw sheet
-    const rawFee = feeIdx >= 0 && row[feeIdx] !== undefined ? Math.abs(Number(String(row[feeIdx]).replace(/[^0-9.-]/g, ''))) : undefined;
+    const signedFee = feeIdx >= 0 && row[feeIdx] !== undefined ? Number(String(row[feeIdx]).replace(/[^0-9.-]/g, '')) : undefined;
+    const rawFee = signedFee === undefined || rowPlatform === 'smartstore' ? signedFee : Math.abs(signedFee);
     const rawKFee = kFeeIdx >= 0 && row[kFeeIdx] !== undefined ? Math.abs(Number(String(row[kFeeIdx]).replace(/[^0-9.-]/g, ''))) : undefined;
     const rawSettlement = settlementIdx >= 0 && row[settlementIdx] !== undefined ? Number(String(row[settlementIdx]).replace(/[^0-9.-]/g, '')) : undefined;
     const rawCost = costIdx >= 0 && row[costIdx] !== undefined ? Number(String(row[costIdx]).replace(/[^0-9.-]/g, '')) : undefined;
 
-    const orderObj: Partial<OrderItem> = {
+    const verifiedCell = verifiedShippingIdx >= 0 ? row[verifiedShippingIdx] : undefined;
+    const verifiedFee = verifiedCell !== undefined && verifiedCell !== null && String(verifiedCell).trim() !== ''
+      ? Number(String(verifiedCell).replace(/,/g, '')) : NaN;
+    const verifiedSourceShipping = rowPlatform === 'coupang' && Number.isFinite(verifiedFee) && verifiedFee >= 0;
+    if (verifiedSourceShipping) buyerShipping = verifiedFee;
+    const orderObj: Partial<SettlementOrder> = {
+      ...(verifiedSourceShipping ? { verifiedSourceShipping: true } : {}),
       platform: rowPlatform,
       orderDate: orderDateRaw,
       orderNumber,
