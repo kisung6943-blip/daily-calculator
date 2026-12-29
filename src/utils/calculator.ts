@@ -107,11 +107,13 @@ export function getPlatformFeeRate(
 /**
  * Recalculate full order financials given item & settings
  */
+export type SettlementOrder = OrderItem & { verifiedSourceShipping?: boolean };
+
 export function recalculateOrder(
-  order: Partial<OrderItem>,
+  order: Partial<SettlementOrder>,
   settings: SettlementSettings,
   isBundleSubItem: boolean = false
-): OrderItem {
+): SettlementOrder {
   const platform = order.platform || 'smartstore';
   const quantity = Math.max(1, Number(order.quantity) || 1);
 
@@ -147,7 +149,7 @@ export function recalculateOrder(
 
   if (platform === 'smartstore') {
     // 스마트스토어: 결제수수료 + 지식쇼핑수수료 (정산금액 = 총판매가 - 수수료합)
-    feeAmount = order.feeAmount !== undefined ? Math.abs(Number(order.feeAmount)) : Math.round(totalPrice * (settings.smartstoreBaseFee / 100));
+    feeAmount = order.feeAmount !== undefined ? (Number(order.feeAmount) || 0) : Math.round(totalPrice * (settings.smartstoreBaseFee / 100));
     knowledgeShoppingFee = order.knowledgeShoppingFee !== undefined ? Math.abs(Number(order.knowledgeShoppingFee)) : Math.round(totalPrice * (settings.smartstoreKnowledgeFee / 100));
     settlementAmount = totalPrice - (feeAmount + knowledgeShoppingFee);
   } else {
@@ -228,6 +230,7 @@ export function recalculateOrder(
     unitPrice,
     totalPrice,
     buyerShippingFee,
+    ...(order.verifiedSourceShipping ? { verifiedSourceShipping: true } : {}),
     rawBuyerShippingFee: order.rawBuyerShippingFee !== undefined ? Number(order.rawBuyerShippingFee) : buyerShippingFee,
     isShippingFree,
     feeRate,
@@ -327,10 +330,13 @@ export function processAllOrders(
   }
 
   // Group by (orderDate + recipient + platform) to find multi-orders
-  const groups: Record<string, OrderItem[]> = {};
+  const groups: Record<string, SettlementOrder[]> = {};
 
   matchedOrders.forEach((ord) => {
-    const key = `${ord.orderDate || 'nodate'}__${ord.platform || 'noplatform'}__${(ord.recipient || '').trim()}`;
+    const verifiedCoupang = (ord as SettlementOrder).verifiedSourceShipping && ord.platform === 'coupang';
+    const key = verifiedCoupang
+      ? JSON.stringify(['verified-coupang', ord.orderDate, ord.orderNumber || ord.id])
+      : `${ord.orderDate || 'nodate'}__${ord.platform || 'noplatform'}__${(ord.recipient || '').trim()}`;
     if (!groups[key]) {
       groups[key] = [];
     }
@@ -340,7 +346,8 @@ export function processAllOrders(
   const result: OrderItem[] = [];
 
   Object.entries(groups).forEach(([key, groupItems]) => {
-    const isMulti = groupItems.length > 1 && Boolean(groupItems[0].recipient.trim());
+    const verifiedCoupang = groupItems[0].platform === 'coupang' && groupItems[0].verifiedSourceShipping;
+    const isMulti = groupItems.length > 1 && (verifiedCoupang || Boolean(groupItems[0].recipient.trim()));
     const bundleGroupId = isMulti ? `BUNDLE-${key.replace(/[^a-zA-Z0-9가-힣]/g, '')}` : undefined;
 
     // Single customer shipping fee paid for the bundle group (customers pay shipping fee ONCE per bundle order)
@@ -356,7 +363,9 @@ export function processAllOrders(
       if (fees.length > 0) {
         const maxFee = Math.max(...fees);
         // If maxFee was inflated by old sum (e.g. 6000 for 2 items -> 3000, 5000 for 2 items -> 2500, 10000 for 4 items -> 2500)
-        if (maxFee >= 5000 && groupItems.length > 1) {
+        if (verifiedCoupang) {
+          singleGroupBuyerShipping = maxFee;
+        } else if (maxFee >= 5000 && groupItems.length > 1) {
           const feePerItem = Math.round(maxFee / groupItems.length);
           singleGroupBuyerShipping = feePerItem >= 2000 ? feePerItem : 2500;
         } else {
